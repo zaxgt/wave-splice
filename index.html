@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wave Splice · Cut a clip from any track.</title>
+<style>
+*{box-sizing:border-box}body{--a:#67edc8;margin:0;color:#f5f5f7;background:#101114;font:15px/1.5 system-ui,sans-serif}
+main{width:min(1160px,93%);margin:0 auto 32px}header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{height:82px;border-bottom:1px solid #ffffff20}header strong{letter-spacing:-1px;font-size:23px}
+em{display:inline-block;width:17px;height:20px;background:var(--a);border-radius:60% 10%;margin:0 12px 0 3px;box-shadow:-5px 0 0 #ffffff60}
+a{color:inherit;text-decoration:none}a:hover{color:var(--a)}h1{font-size:clamp(26px,3.8vw,48px);letter-spacing:-.05em;line-height:1.04;margin:36px 0 27px}
+article{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:20px;align-items:start}
+section,aside{background:#1b1c21;border:1px solid #ffffff16;border-radius:20px;overflow:hidden}
+section{min-height:470px;display:grid;align-content:center;justify-items:center;padding:24px}
+aside{padding:22px;display:grid;gap:17px}small,footer,header a{color:#acafba;font-size:13px}footer{margin-top:20px}footer span{max-width:85%}
+button,input,textarea,select{font:inherit;color:inherit;accent-color:var(--a);min-width:0}button,select,input:not([type=range],[type=checkbox],[type=file]),textarea{background:#272931;border:1px solid #ffffff1e;border-radius:10px;padding:10px 12px}
+button{font-weight:600;cursor:pointer}button:hover,select:hover{border-color:var(--a)}button:active{transform:translateY(1px)}button:disabled{opacity:.42;cursor:default}
+.primary,button[aria-pressed=true]{background:var(--a);color:#111319}input,textarea,select{width:100%}input[type=checkbox]{width:auto}input[type=color]{height:47px}input[type=range]{margin:12px 0 0}label{font-size:14px;display:block}label>input:not([type=checkbox]),label>select{margin-top:7px}output{color:var(--a);float:right}
+.row>*{flex:1}canvas,svg{max-width:100%;height:auto;display:block}textarea{resize:vertical;min-height:95px;font:14px/1.55 monospace}#msg{overflow-wrap:anywhere}input[type=file]{font-size:13px}::file-selector-button{background:#373945;border:0;border-radius:7px;padding:10px;color:white;cursor:pointer;margin-right:10px}
+@media(max-width:760px){article{grid-template-columns:1fr}section{min-height:0;padding:14px}header{height:64px}h1{margin:22px 0}aside{padding:16px}footer{align-items:flex-start}}
+#wave{cursor:crosshair;touch-action:none;margin:30px 0;border-radius:12px}section .row{width:100%}#track{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:3}section{grid-template-columns:100%}
+</style>
+<main><header><strong><em></em>Wave Splice</strong><a href="https://github.com/zaxgt/wave-splice">Source ↗</a></header>
+<h1>Cut a clip from any track.</h1>
+<article><section><div class="row"><b id="track">Pulse / demo loop</b><small id="duration"></small></div><canvas id="wave" width="1500" height="510"></canvas><div class="row"><button id="listen">▶ Preview cut</button><button id="reset">Select all</button></div></section><aside><input type="file" id="file" accept="audio/*" aria-label="Audio file"><label>Start · seconds<input id="start" type="number" step=".01" min="0" value="0.5"></label><label>End · seconds<input id="end" type="number" step=".01" value="5.5"></label><label>Fade both ends <output id="out"></output><input type="range" id="fade" value="50" max="2000" step="10"></label><button class="primary" id="export">Export WAV ↓</button><small role="status" id="msg"></small></aside></article>
+<footer><span>Drag across the waveform to select a region. Exports 16-bit PCM at the browser’s audio rate using the first two channels.</span><a href="https://github.com/zaxgt">zaxgt ↗</a></footer></main>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const say=text=>$('msg').textContent=text
+function save(blob,ext){
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(blob);a.download='wave-splice.'+ext;a.click()
+ setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+}
+function png(canvas){canvas.toBlob(blob=>blob?save(blob,'png'):say('Export failed. Try a smaller image.'))}
+
+const wave=$('wave'),g=wave.getContext('2d')
+let ctx,node,rate=44100,tracks=[new Float32Array(rate*6)],length=6,peaks=[],a,b,fade
+tracks[0].forEach((_,i,arr)=>{
+ const t=i/rate,s=t%.375,hz=[110,165,220,330,294,220,165,147][Math.floor(t/.375)%8]
+ arr[i]=.45*Math.sin(6.283*hz*s)*Math.exp(-s*9)*Math.min(1,s*130)
+})
+function rebuild(){
+ length=tracks[0].length/rate
+ $('duration').textContent=length.toFixed(2)+' s'
+ peaks=Array.from({length:500},(_,j)=>{
+  let n=0
+  for(let i=Math.floor(j*tracks[0].length/500);i<(j+1)*tracks[0].length/500;i+=Math.max(1,Math.floor(tracks[0].length/200000)))n=Math.max(n,Math.abs(tracks[0][i]))
+  return n
+ })
+ draw()
+}
+function stop(){if(node){node.onended=null;node.stop();node=null}$('listen').textContent='▶ Preview cut'}
+function draw(){
+ stop()
+ a=Math.round(+$('start').value*rate);b=Math.round(+$('end').value*rate)
+ const bad=!$('start').value||!$('end').value||a<0||b<=a||b>tracks[0].length
+ $('listen').disabled=$('export').disabled=bad
+ fade=Math.min(Math.floor((b-a)/2),Math.round(+$('fade').value*rate/1000))
+ $('out').textContent=bad?'—':Math.round(fade/rate*1000)+' ms'
+ say(bad?'Choose a valid start and end.':((b-a)/rate).toFixed(3)+' s · '+tracks.length+' ch · '+rate+' Hz')
+ g.fillStyle='#10171b';g.fillRect(0,0,1500,510)
+ const x=a/tracks[0].length*1500,y=b/tracks[0].length*1500
+ g.fillStyle='#193733';if(!bad)g.fillRect(x,0,y-x,510)
+ peaks.forEach((v,i)=>{g.fillStyle=!bad&&i*3>=x&&i*3<=y?'#67edc8':'#536367';const h=Math.min(232,2+v*300);g.fillRect(i*3,245-h,2,h*2)})
+ g.fillStyle='white';g.font='23px monospace'
+ for(let i=0;i<5;i++)g.fillText((i*length/5).toFixed(1)+'s',i*300+10,498)
+ if(!bad)for(const p of [x,y])g.fillRect(p,0,4,510)
+}
+let anchor
+function pos(e){const r=wave.getBoundingClientRect();return Math.max(0,Math.min(length,(e.clientX-r.left)/r.width*length))}
+wave.onpointerdown=e=>{anchor=pos(e);wave.setPointerCapture(e.pointerId)}
+wave.onpointermove=e=>{
+ if(!wave.hasPointerCapture(e.pointerId))return
+ const t=pos(e);$('start').value=Math.min(t,anchor).toFixed(4);$('end').value=Math.max(t,anchor).toFixed(4);draw()
+}
+function reset(){ $('start').value=0;$('end').value=length;draw() }
+$('reset').onclick=reset
+for(const id of ['start','end','fade'])$(id).oninput=draw
+$('file').onchange=async e=>{
+ const f=e.target.files[0];if(!f)return
+ stop();say('Decoding audio…')
+ try{
+  ctx??=new AudioContext()
+  const data=await ctx.decodeAudioData(await f.arrayBuffer())
+  if(f!==$('file').files[0])return
+  tracks=Array.from({length:Math.min(data.numberOfChannels,2)},(_,i)=>data.getChannelData(i));rate=data.sampleRate
+  $('track').textContent=f.name;rebuild();reset()
+ }catch{say('Unable to decode audio. Try MP3 or WAV.')}
+}
+function sample(c,i){
+ return tracks[c][a+i]*(fade?Math.min(1,i/fade,(b-a-i-1)/fade):1)
+}
+$('listen').onclick=async()=>{
+ if(node)return stop()
+ ctx??=new AudioContext();await ctx.resume()
+ const buf=ctx.createBuffer(tracks.length,b-a,rate)
+ tracks.forEach((_,c)=>{const channel=buf.getChannelData(c);for(let i=0;i<b-a;i++)channel[i]=sample(c,i)})
+ node=ctx.createBufferSource();node.buffer=buf;node.connect(ctx.destination)
+ node.onended=()=>{node=null;$('listen').textContent='▶ Preview cut'};node.start();$('listen').textContent='■ Stop'
+}
+$('export').onclick=()=>{
+ const channels=tracks.length,size=2*(b-a)*channels
+ const v=new DataView(new ArrayBuffer(size+44))
+ function tag(offset,str){[...str].forEach((s,i)=>v.setUint8(offset+i,s.charCodeAt(0)))}
+ tag(0,'RIFF');tag(8,'WAVEfmt ');tag(36,'data')
+ for(const [p,n] of [[4,36+size],[16,16],[24,rate],[28,rate*channels*2],[40,size]])v.setUint32(p,n,true)
+ for(const [p,n] of [[20,1],[22,channels],[32,channels*2],[34,16]])v.setUint16(p,n,true)
+ for(let i=0;i<b-a;i++)for(let c=0;c<channels;c++)v.setInt16(44+2*(i*channels+c),Math.max(-1,Math.min(1,sample(c,i)))*32767,true)
+ save(new Blob([v],{type:'audio/wav'}),'wav')
+}
+rebuild()
+</script></html>
